@@ -1,0 +1,1 @@
+{"customizations":{"vscode":{"settings":{"terminal.integrated.defaultProfile.linux":"bash"}}},"features":{"ghcr.io/devcontainers/features/docker-in-docker:2":{"moby":false},"ghcr.io/devcontainers/features/github-cli:1":{}},"image":"mcr.microsoft.com/devcontainers/python:3.12","name":"Kaggle Agent Harness — Codespaces","postCreateCommand":"bash .devcontainer/post-create.sh"}
