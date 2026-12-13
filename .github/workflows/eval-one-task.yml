@@ -84,6 +84,7 @@ jobs:
           no_proxy: localhost,127.0.0.1
         run: |
           export PATH="$HOME/.local/bin:$PATH"
+          export no_proxy="$NO_PROXY"
           cd work/pc-package/ple
           uv run python ../download_data.py ../data
           ls ../data/tasks | wc -l
@@ -94,6 +95,7 @@ jobs:
           no_proxy: localhost,127.0.0.1
         run: |
           export PATH="$HOME/.local/bin:$PATH"
+          export no_proxy="$NO_PROXY"
           PKG="$PWD/work/pc-package"
           df -h
           cd "$PKG/ple"
