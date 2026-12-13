@@ -88,6 +88,16 @@ jobs:
           uv run python ../download_data.py ../data
           ls ../data/tasks | wc -l
 
+      - name: Clamp task CPUs to runner size
+        run: |
+          # Private-repo runner has only 2 CPUs; task.toml asks cpus=4 and
+          # Docker refuses to start ("range of CPUs is from 0.01 to 2.00").
+          # Local eval infra only: clamp the downloaded copy, harness and
+          # grading untouched.
+          nproc
+          sed -i -E 's/^cpus = [3-9][0-9]*$/cpus = 2/' work/pc-package/data/tasks/*/task.toml
+          grep -h '^cpus' work/pc-package/data/tasks/*/task.toml | sort | uniq -c
+
       - name: Run ONE task
         env:
           NO_PROXY: localhost,127.0.0.1
