@@ -41,13 +41,22 @@ jobs:
           haskell: true
           large-packages: true
           docker-images: true
-          swap-storage: true
+          swap-storage: false
 
       - name: Disk state before
         run: |
           df -h
           docker system prune -af || true
           df -h
+
+      - name: Add swap (image builds OOM-killed: exit 143 x3)
+        run: |
+          free -h
+          sudo fallocate -l 8G /swapfile2
+          sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2
+          sudo swapon /swapfile2
+          free -h
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -77,7 +86,15 @@ jobs:
           harbor --version
           docker info >/dev/null && echo "Docker OK: $(docker --version)"
 
+      - name: Restore dataset cache
+        id: dataset-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: work/pc-package/data
+          key: ple-dataset-v1
+
       - name: Download dataset from Hugging Face (Xet)
+        if: steps.dataset-cache.outputs.cache-hit != 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           NO_PROXY: localhost,127.0.0.1
@@ -87,6 +104,13 @@ jobs:
           cd work/pc-package/ple
           uv run python ../download_data.py ../data
           ls ../data/tasks | wc -l
+
+      - name: Save dataset cache
+        if: steps.dataset-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work/pc-package/data
+          key: ple-dataset-v1
 
       - name: Clamp task CPUs to runner size
         run: |
