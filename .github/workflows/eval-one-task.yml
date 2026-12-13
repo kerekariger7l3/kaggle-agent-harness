@@ -81,7 +81,6 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           NO_PROXY: localhost,127.0.0.1
-          no_proxy: localhost,127.0.0.1
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           export no_proxy="$NO_PROXY"
@@ -92,7 +91,6 @@ jobs:
       - name: Run ONE task
         env:
           NO_PROXY: localhost,127.0.0.1
-          no_proxy: localhost,127.0.0.1
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           export no_proxy="$NO_PROXY"
