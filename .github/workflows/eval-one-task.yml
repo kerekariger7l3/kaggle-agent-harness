@@ -95,8 +95,15 @@ jobs:
           # Local eval infra only: clamp the downloaded copy, harness and
           # grading untouched.
           nproc
+          free -h
           sed -i -E 's/^cpus = [3-9][0-9]*$/cpus = 2/' work/pc-package/data/tasks/*/task.toml
+          # Same for memory: some tasks ask memory_mb=12288, above this
+          # runner's RAM; backfeed-energization-reply died twice with
+          # exit 143 (SIGTERM) during image build. Clamp to 6 GiB so the
+          # host keeps headroom. Infra only, grading untouched.
+          sed -i -E 's/^memory_mb = (8192|12288|16384|[0-9]{5,})$/memory_mb = 6144/' work/pc-package/data/tasks/*/task.toml
           grep -h '^cpus' work/pc-package/data/tasks/*/task.toml | sort | uniq -c
+          grep -h '^memory_mb' work/pc-package/data/tasks/*/task.toml | sort | uniq -c
 
       - name: Run ONE task
         env:
