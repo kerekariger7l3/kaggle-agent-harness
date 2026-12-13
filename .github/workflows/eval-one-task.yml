@@ -49,7 +49,7 @@ jobs:
           docker system prune -af || true
           df -h
 
-      - name: Add swap (image builds OOM-killed: exit 143 x3)
+      - name: Add swap for OOM image builds
         run: |
           free -h
           sudo fallocate -l 8G /swapfile2
