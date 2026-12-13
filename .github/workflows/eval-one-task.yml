@@ -1,0 +1,119 @@
+# eval-one-task.yml — DRAFT (chưa đẩy lên repo)
+#
+# Mục đích: chạy eval Kaggle Agent Harness trên GitHub Actions (pool phút
+# riêng, không phụ thuộc Codespaces đã hết quota trên mọi tài khoản).
+# Thiết kế: MỘT bài / một lần chạy, runner mới tinh mỗi lần, dọn đĩa mạnh
+# trước khi chạy (bài học 5 lần chết Errno 28 trên Codespace 32 GB:
+# image build của các bài MCP-heavy ngốn >20 GB cache tạm).
+# Runner ubuntu-latest: 4 vCPU / 16 GB RAM / ~72 GB đĩa; sau bước dọn đĩa
+# thường trống ~50 GB — gấp đôi trần của Codespace.
+#
+# Đường dẫn mirror đúng pc-package trong Codespace (setup-and-run.sh):
+#   work/pc-package/{ple,my-harness-local,data,results}, secrets.env chứa
+#   GEMINI_API_KEY (key-4, đã set qua gh secret) + HF_TOKEN (đã set).
+# Lệnh chạy mirror nguyên văn setup-and-run.sh bước 7/8, chỉ đổi --tasks/--out.
+#
+# Secrets cần (đã set 2026-12-06, xác minh bằng gh secret list — chỉ tên):
+#   GEMINI_API_KEY  <- ~/.gemini-api-key-4 (key-4; key-3 là của Codespace)
+#   HF_TOKEN        <- ~/.hf-token
+
+name: eval-one-task
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Task id (một bài duy nhất)"
+        required: true
+        type: string
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space (remove preinstalled toolchains)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Disk state before
+        run: |
+          df -h
+          docker system prune -af || true
+          df -h
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unpack pc-package (mirror start.sh)
+        run: |
+          mkdir -p work
+          python3 -m zipfile -e pc-package.zip work
+          test -f work/pc-package/ple/eval/run.py
+          test -f work/pc-package/my-harness-local/submission.yaml
+
+      - name: Write secrets.env from Actions secrets
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" \
+            > work/pc-package/secrets.env
+          echo "secrets.env written (values not printed)"
+
+      - name: Install uv + Harbor 0.20.0 (mirror setup-and-run.sh)
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv --version
+          uv tool install --force harbor==0.20.0 --with websockets
+          harbor --version
+          docker info >/dev/null && echo "Docker OK: $(docker --version)"
+
+      - name: Download dataset from Hugging Face (Xet)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          NO_PROXY: localhost,127.0.0.1
+          no_proxy: localhost,127.0.0.1
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          cd work/pc-package/ple
+          uv run python ../download_data.py ../data
+          ls ../data/tasks | wc -l
+
+      - name: Run ONE task
+        env:
+          NO_PROXY: localhost,127.0.0.1
+          no_proxy: localhost,127.0.0.1
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          PKG="$PWD/work/pc-package"
+          df -h
+          cd "$PKG/ple"
+          uv run python eval/run.py "$PKG/my-harness-local" \
+            --env-file "$PKG/secrets.env" \
+            --tasks-dir "$PKG/data/tasks" \
+            --tasks "${{ inputs.task }}" \
+            --trials 1 \
+            --out "$PKG/results/task-${{ inputs.task }}" \
+            2>&1 | tee "$PKG/results/task-${{ inputs.task }}-run.log"
+          df -h
+          docker system df || true
+
+      - name: Upload results artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ inputs.task }}
+          path: |
+            work/pc-package/results/task-${{ inputs.task }}/
+            work/pc-package/results/task-${{ inputs.task }}-run.log
+          if-no-files-found: warn
+          retention-days: 30
