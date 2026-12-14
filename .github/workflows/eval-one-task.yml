@@ -132,6 +132,9 @@ jobs:
       - name: Run ONE task
         env:
           NO_PROXY: localhost,127.0.0.1
+          # emergency-spillway-check build died Errno 28 with 49G free:
+          # parallel MCP svc installs spike disk. Serialize compose builds.
+          COMPOSE_PARALLEL_LIMIT: "1"
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           export no_proxy="$NO_PROXY"
