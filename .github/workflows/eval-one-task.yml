@@ -47,12 +47,16 @@ jobs:
         run: |
           df -h
           docker system prune -af || true
+          # engineers-estimate-check image build filled 39G free disk:
+          # drop host toolchains the dockerized eval never uses.
+          sudo rm -rf /usr/share/miniconda /opt/microsoft /usr/local/share/powershell /usr/lib/jvm /var/lib/snapd /usr/local/julia* /opt/google/chrome /opt/hostedtoolcache/CodeQL || true
+          sudo apt-get clean || true
           df -h
 
       - name: Add swap for OOM image builds
         run: |
           free -h
-          sudo fallocate -l 8G /swapfile2
+          sudo fallocate -l 2G /swapfile2
           sudo chmod 600 /swapfile2
           sudo mkswap /swapfile2
           sudo swapon /swapfile2
