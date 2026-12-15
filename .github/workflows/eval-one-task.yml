@@ -41,7 +41,7 @@ jobs:
           haskell: true
           large-packages: true
           docker-images: true
-          swap-storage: false
+          swap-storage: true
 
       - name: Disk state before
         run: |
@@ -49,7 +49,7 @@ jobs:
           docker system prune -af || true
           # engineers-estimate-check image build filled 39G free disk:
           # drop host toolchains the dockerized eval never uses.
-          sudo rm -rf /usr/share/miniconda /opt/microsoft /usr/local/share/powershell /usr/lib/jvm /var/lib/snapd /usr/local/julia* /opt/google/chrome /opt/hostedtoolcache/CodeQL || true
+          sudo rm -rf /usr/share/miniconda /opt/microsoft /usr/local/share/powershell /usr/lib/jvm /var/lib/snapd /usr/local/julia* /opt/google/chrome /opt/hostedtoolcache /usr/local/lib/android /opt/az /usr/share/swift /usr/local/.ghcup /usr/share/gradle* /usr/share/maven* || true
           sudo apt-get clean || true
           df -h
 
