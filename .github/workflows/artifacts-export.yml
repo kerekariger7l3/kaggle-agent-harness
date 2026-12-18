@@ -118,10 +118,10 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          # Runner python3 is 3.14; current litellm proxy crashes on it
-          # (TypeError in a2a_protocol import). Use Python 3.12.
-          uv venv --python 3.12 /tmp/litellm-venv
-          uv pip install --python /tmp/litellm-venv/bin/python -q 'litellm[proxy]'
+          # Pin litellm exactly as ple kit/model_proxy/start.sh does:
+          # latest (1.114.0) crashes on import (a2a_protocol TypeError).
+          uv venv --python 3.11 /tmp/litellm-venv
+          uv pip install --python /tmp/litellm-venv/bin/python -q 'litellm[proxy,google]==1.90.0'
           /tmp/litellm-venv/bin/litellm --version || true
           python3 - <<'PYEOF'
           lines = ["model_list:"]
