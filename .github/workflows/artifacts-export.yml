@@ -182,14 +182,9 @@ jobs:
           echo "PROXY_MASTER_KEY=$PROXY_MASTER_KEY" >> "$GITHUB_ENV"
           echo "secrets.env written (values not printed)"
 
-      - name: Smoke-test proxy (declared model + tool call, judge model)
+      - name: Smoke-test proxy (judge model only; declared quota is scarce)
         run: |
           export no_proxy=localhost,127.0.0.1
-          curl -s -w '\ndeclared_model_http=%{http_code}\n' \
-            -H "Authorization: Bearer $PROXY_MASTER_KEY" -H 'Content-Type: application/json' \
-            -X POST http://localhost:4000/v1/chat/completions \
-            -d '{"model":"gemini-3.8-flash","messages":[{"role":"user","content":"Call the ping tool with x=1."}],"tools":[{"type":"function","function":{"name":"ping","description":"ping","parameters":{"type":"object","properties":{"x":{"type":"integer"}},"required":["x"]}}}],"tool_choice":"auto","reasoning_effort":"low","max_completion_tokens":512}' \
-            | head -c 1200; echo
           curl -s -w '\njudge_model_http=%{http_code}\n' \
             -H "Authorization: Bearer $PROXY_MASTER_KEY" -H 'Content-Type: application/json' \
             -X POST http://localhost:4000/v1/chat/completions \
