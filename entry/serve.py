@@ -53,10 +53,17 @@ SOLVE_EFFORT = os.environ.get("REASONING_EFFORT") or (
 )
 # The level for calls whose output is a summary, a check, or notes: cheap
 # because thinking tokens are output tokens and these calls need little.
-# Gemma rejects thinking level "low" (400); its light level is "high".
-LIGHT_EFFORT = os.environ.get("LIGHT_REASONING_EFFORT") or (
-    "high" if "gemma" in MODEL.lower() else "low"
-)
+LIGHT_EFFORT = os.environ.get("LIGHT_REASONING_EFFORT") or "low"
+
+
+def effort_kwargs(level):
+  """Reasoning-effort kwargs for one call.
+
+  Gemma rejects every thinking control (400 "Thinking budget is not
+  supported for this model" via LiteLLM, "Thinking level is not supported"
+  direct), so its calls omit the parameter and take the model default.
+  """
+  return {} if "gemma" in MODEL.lower() else {"reasoning_effort": level}
 WRAP_UP_SEC = 240  # ask for the summary this long before the time limit
 WRAP_UP = {
     "role": "user",
@@ -696,7 +703,7 @@ async def ask(session, messages, timeout):
         client.chat.completions.create(
             model=MODEL,
             messages=marked(messages),
-            reasoning_effort=LIGHT_EFFORT,
+            **effort_kwargs(LIGHT_EFFORT),
             max_completion_tokens=MAX_OUTPUT_TOKENS,
         ),
         timeout,
@@ -871,7 +878,7 @@ async def agent(
               messages=marked(messages),
               tools=tools,
               tool_choice="none" if wrap_up else "auto",
-              reasoning_effort=LIGHT_EFFORT if wrap_up else effort,
+              **effort_kwargs(LIGHT_EFFORT if wrap_up else effort),
               max_completion_tokens=MAX_OUTPUT_TOKENS,
           ),
           timeout,
