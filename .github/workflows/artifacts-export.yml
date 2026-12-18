@@ -117,8 +117,11 @@ jobs:
           GEMINI_KEY_7: ${{ secrets.GEMINI_KEY_7 }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          python3 -m venv /tmp/litellm-venv
-          /tmp/litellm-venv/bin/pip install -q 'litellm[proxy]'
+          export PATH="$HOME/.local/bin:$PATH"
+          # Runner python3 is 3.14; current litellm proxy crashes on it
+          # (TypeError in a2a_protocol import). Use Python 3.12.
+          uv venv --python 3.12 /tmp/litellm-venv
+          uv pip install --python /tmp/litellm-venv/bin/python -q 'litellm[proxy]'
           /tmp/litellm-venv/bin/litellm --version || true
           python3 - <<'PYEOF'
           lines = ["model_list:"]
@@ -155,12 +158,14 @@ jobs:
           echo "::add-mask::$PROXY_MASTER_KEY"
           export PROXY_MASTER_KEY
           nohup /tmp/litellm-venv/bin/litellm --config proxy.yaml --port 4000 --host 0.0.0.0 > proxy.log 2>&1 &
+          UP=0
           for i in $(seq 1 60); do
             if curl -s -o /dev/null -w '%{http_code}' http://localhost:4000/health/liveliness | grep -q 200; then
-              echo "proxy up after ${i} tries"; break
+              echo "proxy up after ${i} tries"; UP=1; break
             fi
             sleep 2
           done
+          if [ "$UP" != 1 ]; then echo "PROXY FAILED TO START"; tail -40 proxy.log; exit 1; fi
           curl -s -H "Authorization: Bearer $PROXY_MASTER_KEY" http://localhost:4000/v1/models | head -c 600; echo
           printf 'MODEL_PROXY_URL=http://localhost:4000\nMODEL_PROXY_KEY=%s\nJUDGE_BASE_URL=http://localhost:4000/v1\nJUDGE_API_KEY=%s\nJUDGE_MODEL=judge-lite\nHF_TOKEN=%s\n' \
             "$PROXY_MASTER_KEY" "$PROXY_MASTER_KEY" "$HF_TOKEN" > work/pc-package/secrets.env
