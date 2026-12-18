@@ -1,0 +1,249 @@
+# artifacts-export.yml — export dev artifacts with the DECLARED model.
+#
+# Entry (entry/) declares google-cloud/gemini-3.8-flash. A LiteLLM proxy on
+# the runner serves that exact model name, backed by gemini/gemini-3.8-flash
+# itself through the owner's existing Gemini keys (secrets GEMINI_KEY_1..7,
+# router shuffles + cools down a key on 429). The local judge runs on
+# gemini-3.5-flash-lite so judging does not burn the declared model's scarce
+# free quota; official grading uses the organizers' judge.
+# Based on eval-one-task.yml (disk/swap/dataset-cache/clamp steps unchanged).
+
+name: artifacts-export
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "Comma-separated task ids, run sequentially"
+        required: true
+        type: string
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space (remove preinstalled toolchains)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Disk state before
+        run: |
+          df -h
+          docker system prune -af || true
+          sudo rm -rf /usr/share/miniconda /opt/microsoft /usr/local/share/powershell /usr/lib/jvm /var/lib/snapd /usr/local/julia* /opt/google/chrome /opt/hostedtoolcache /usr/local/lib/android /opt/az /usr/share/swift /usr/local/.ghcup /usr/share/gradle* /usr/share/maven* || true
+          sudo apt-get clean || true
+          df -h
+
+      - name: Add swap for OOM image builds
+        run: |
+          free -h
+          sudo fallocate -l 2G /swapfile2
+          sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2
+          sudo swapon /swapfile2
+          free -h
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unpack pc-package (mirror start.sh)
+        run: |
+          mkdir -p work
+          python3 -m zipfile -e pc-package.zip work
+          test -f work/pc-package/ple/eval/run.py
+          test -f entry/submission.yaml
+          cat entry/submission.yaml
+
+      - name: Install uv + Harbor 0.20.0 (mirror setup-and-run.sh)
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv --version
+          uv tool install --force harbor==0.20.0 --with websockets
+          harbor --version
+          docker info >/dev/null && echo "Docker OK: $(docker --version)"
+
+      - name: Restore dataset cache
+        id: dataset-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: work/pc-package/data
+          key: ple-dataset-v1
+
+      - name: Download dataset from Hugging Face (Xet)
+        if: steps.dataset-cache.outputs.cache-hit != 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          NO_PROXY: localhost,127.0.0.1
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          export no_proxy="$NO_PROXY"
+          cd work/pc-package/ple
+          uv run python ../download_data.py ../data
+          ls ../data/tasks | wc -l
+
+      - name: Save dataset cache
+        if: steps.dataset-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work/pc-package/data
+          key: ple-dataset-v1
+
+      - name: Clamp task CPUs to runner size
+        run: |
+          nproc
+          free -h
+          sed -i -E 's/^cpus = [3-9][0-9]*$/cpus = 2/' work/pc-package/data/tasks/*/task.toml
+          sed -i -E 's/^memory_mb = (8192|12288|16384|[0-9]{5,})$/memory_mb = 6144/' work/pc-package/data/tasks/*/task.toml
+          grep -h '^cpus' work/pc-package/data/tasks/*/task.toml | sort | uniq -c
+          grep -h '^memory_mb' work/pc-package/data/tasks/*/task.toml | sort | uniq -c
+
+      - name: Install and start LiteLLM proxy (declared model, key rotation)
+        env:
+          GEMINI_KEY_1: ${{ secrets.GEMINI_KEY_1 }}
+          GEMINI_KEY_2: ${{ secrets.GEMINI_KEY_2 }}
+          GEMINI_KEY_3: ${{ secrets.GEMINI_KEY_3 }}
+          GEMINI_KEY_4: ${{ secrets.GEMINI_KEY_4 }}
+          GEMINI_KEY_5: ${{ secrets.GEMINI_KEY_5 }}
+          GEMINI_KEY_6: ${{ secrets.GEMINI_KEY_6 }}
+          GEMINI_KEY_7: ${{ secrets.GEMINI_KEY_7 }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -m venv /tmp/litellm-venv
+          /tmp/litellm-venv/bin/pip install -q 'litellm[proxy]'
+          /tmp/litellm-venv/bin/litellm --version || true
+          python3 - <<'PYEOF'
+          lines = ["model_list:"]
+          for name, backend in [
+              ("gemini-3.8-flash", "gemini/gemini-3.8-flash"),
+              ("google-cloud/gemini-3.8-flash", "gemini/gemini-3.8-flash"),
+              ("judge-lite", "gemini/gemini-3.5-flash-lite"),
+              ("judge-lite-judge", "gemini/gemini-3.5-flash-lite"),
+          ]:
+              for i in range(1, 8):
+                  lines += [
+                      f"  - model_name: {name}",
+                      "    litellm_params:",
+                      f"      model: {backend}",
+                      f"      api_key: os.environ/GEMINI_KEY_{i}",
+                      "      timeout: 1700",
+                  ]
+          lines += [
+              "router_settings:",
+              "  routing_strategy: simple-shuffle",
+              "  num_retries: 8",
+              "  allowed_fails: 1",
+              "  cooldown_time: 1800",
+              "litellm_settings:",
+              "  drop_params: true",
+              "  request_timeout: 1700",
+              "general_settings:",
+              "  master_key: os.environ/PROXY_MASTER_KEY",
+          ]
+          open("proxy.yaml", "w").write("\n".join(lines) + "\n")
+          print("proxy.yaml written")
+          PYEOF
+          PROXY_MASTER_KEY=$(openssl rand -hex 24)
+          echo "::add-mask::$PROXY_MASTER_KEY"
+          export PROXY_MASTER_KEY
+          nohup /tmp/litellm-venv/bin/litellm --config proxy.yaml --port 4000 --host 0.0.0.0 > proxy.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -s -o /dev/null -w '%{http_code}' http://localhost:4000/health/liveliness | grep -q 200; then
+              echo "proxy up after ${i} tries"; break
+            fi
+            sleep 2
+          done
+          curl -s -H "Authorization: Bearer $PROXY_MASTER_KEY" http://localhost:4000/v1/models | head -c 600; echo
+          printf 'MODEL_PROXY_URL=http://localhost:4000\nMODEL_PROXY_KEY=%s\nJUDGE_BASE_URL=http://localhost:4000/v1\nJUDGE_API_KEY=%s\nJUDGE_MODEL=judge-lite\nHF_TOKEN=%s\n' \
+            "$PROXY_MASTER_KEY" "$PROXY_MASTER_KEY" "$HF_TOKEN" > work/pc-package/secrets.env
+          echo "PROXY_MASTER_KEY=$PROXY_MASTER_KEY" >> "$GITHUB_ENV"
+          echo "secrets.env written (values not printed)"
+
+      - name: Smoke-test proxy (declared model + tool call, judge model)
+        run: |
+          export no_proxy=localhost,127.0.0.1
+          curl -s -w '\ndeclared_model_http=%{http_code}\n' \
+            -H "Authorization: Bearer $PROXY_MASTER_KEY" -H 'Content-Type: application/json' \
+            -X POST http://localhost:4000/v1/chat/completions \
+            -d '{"model":"gemini-3.8-flash","messages":[{"role":"user","content":"Call the ping tool with x=1."}],"tools":[{"type":"function","function":{"name":"ping","description":"ping","parameters":{"type":"object","properties":{"x":{"type":"integer"}},"required":["x"]}}}],"tool_choice":"auto","reasoning_effort":"low","max_completion_tokens":512}' \
+            | head -c 1200; echo
+          curl -s -w '\njudge_model_http=%{http_code}\n' \
+            -H "Authorization: Bearer $PROXY_MASTER_KEY" -H 'Content-Type: application/json' \
+            -X POST http://localhost:4000/v1/chat/completions \
+            -d '{"model":"judge-lite-judge","messages":[{"role":"user","content":"Reply with exactly: OK"}],"max_completion_tokens":64}' \
+            | head -c 600; echo
+
+      - name: Run tasks sequentially (export artifacts per task)
+        env:
+          NO_PROXY: localhost,127.0.0.1
+          COMPOSE_PARALLEL_LIMIT: "1"
+          TASKS: ${{ inputs.tasks }}
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          export no_proxy="$NO_PROXY"
+          PKG="$PWD/work/pc-package"
+          ENTRY="$PWD/entry"
+          mkdir -p "$PKG/results"
+          cd "$PKG/ple"
+          IFS=',' read -ra TASK_LIST <<< "$TASKS"
+          for t in "${TASK_LIST[@]}"; do
+            t=$(echo "$t" | tr -d ' ')
+            echo "=== TASK $t start $(date -u +%H:%M:%S) ==="
+            set +e
+            uv run python eval/run.py "$ENTRY" \
+              --env-file "$PKG/secrets.env" \
+              --tasks-dir "$PKG/data/tasks" \
+              --tasks "$t" \
+              --trials 1 \
+              --out "$PKG/results/task-$t" \
+              2>&1 | tee "$PKG/results/task-$t-run.log"
+            echo "=== TASK $t exit=${PIPESTATUS[0]} $(date -u +%H:%M:%S) ==="
+            set -e
+            df -h | head -2
+          done
+
+      - name: Summarize (scores, manifest, proxy request count)
+        if: always()
+        run: |
+          for f in work/pc-package/results/task-*/results.json; do
+            [ -f "$f" ] && python3 -c "
+          import json,sys
+          d=json.load(open(sys.argv[1]))
+          print(d.get('model'), d.get('judge_model'), [(t['id'],t['score'],t['status'],(t.get('tokens') or {})) for t in d['tasks']])
+          " "$f"
+          done
+          if [ -f entry/artifacts/manifest.json ]; then
+            python3 -c "
+          import json
+          m=json.load(open('entry/artifacts/manifest.json'))
+          print('manifest harness:', m.get('harness'))
+          print('manifest tasks:', {k:(v.get('ended'),v.get('reward')) for k,v in m.get('tasks',{}).items()})
+          "
+          else
+            echo "NO entry/artifacts/manifest.json"
+          fi
+          echo "proxy chat/completions requests: $(grep -c 'chat/completions' proxy.log || true)"
+          echo "proxy 429 lines: $(grep -c '429' proxy.log || true)"
+          tail -30 proxy.log | sed -E 's/(AIza|AQ\.)[A-Za-z0-9_.-]+/REDACTED/g'
+
+      - name: Upload artifacts + results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-export-${{ github.run_id }}
+          path: |
+            entry/artifacts/
+            work/pc-package/results/task-*/results.json
+            work/pc-package/results/task-*/export.json
+            work/pc-package/results/task-*/artifacts/
+            work/pc-package/results/task-*-run.log
+          if-no-files-found: warn
+          retention-days: 90
