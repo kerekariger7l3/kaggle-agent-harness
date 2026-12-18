@@ -53,7 +53,10 @@ SOLVE_EFFORT = os.environ.get("REASONING_EFFORT") or (
 )
 # The level for calls whose output is a summary, a check, or notes: cheap
 # because thinking tokens are output tokens and these calls need little.
-LIGHT_EFFORT = os.environ.get("LIGHT_REASONING_EFFORT") or "low"
+# Gemma rejects thinking level "low" (400); its light level is "high".
+LIGHT_EFFORT = os.environ.get("LIGHT_REASONING_EFFORT") or (
+    "high" if "gemma" in MODEL.lower() else "low"
+)
 WRAP_UP_SEC = 240  # ask for the summary this long before the time limit
 WRAP_UP = {
     "role": "user",
@@ -96,7 +99,11 @@ CACHE_MARK = "claude" in MODEL.lower()
 # turns are replaced by model-written notes. 120k suits the declared model's
 # 1M window; a smaller-window model wants a lower value (the custom-openai
 # sample sets 90000 for gpt-oss's 131k window).
-COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "120000"))
+COMPACT_AT_TOKENS = int(
+    os.environ.get(
+        "COMPACT_AT_TOKENS", "90000" if "gemma" in MODEL.lower() else "120000"
+    )
+)
 KEEP_RECENT_RESULTS = 12  # tool results compaction never truncates
 TRUNCATE_KEEP = 400  # characters a truncated tool result keeps
 # MCP tools are offered as functions up to this many characters of JSON in
