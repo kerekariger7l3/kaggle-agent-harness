@@ -66,6 +66,7 @@ jobs:
           test -f work/pc-package/ple/eval/run.py
           test -f entry/submission.yaml
           cat entry/submission.yaml
+          cd entry && git init -q && git add -A && git -c user.email=eval@local -c user.name=eval commit -qm entry && cd ..
 
       - name: Install uv + Harbor 0.20.0 (mirror setup-and-run.sh)
         run: |
@@ -136,7 +137,7 @@ jobs:
               ("judge-lite", "gemini/gemini-3.5-flash-lite"),
               ("judge-lite-judge", "gemini/gemini-3.5-flash-lite"),
           ]:
-              for i in range(1, 8):
+              for i in [1, 3, 4, 5, 7]:  # good keys only; 2 invalid, 6 free-tier 403
                   lines += [
                       f"  - model_name: {name}",
                       "    litellm_params:",
@@ -149,7 +150,11 @@ jobs:
               "  routing_strategy: simple-shuffle",
               "  num_retries: 8",
               "  allowed_fails: 1",
-              "  cooldown_time: 1800",
+              "  retry_policy:",
+              "    BadRequestErrorRetries: 8",
+              "    AuthenticationErrorRetries: 8",
+              "    RateLimitErrorRetries: 8",
+              "  cooldown_time: 600",
               "litellm_settings:",
               "  drop_params: true",
               "  request_timeout: 1700",
@@ -250,5 +255,6 @@ jobs:
             work/pc-package/results/task-*/export.json
             work/pc-package/results/task-*/artifacts/
             work/pc-package/results/task-*-run.log
+            work/pc-package/results/task-*/attempt*/jobs/dev/*/agent/serve.log
           if-no-files-found: warn
           retention-days: 90
