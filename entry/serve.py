@@ -31,8 +31,12 @@ unused (see ../STUDY.md):
 * After the worker's summary, one verifier pass in a fresh conversation
   (task + summary only, read-only tools, low effort) may send back gaps for
   a single fix round.
-* Each phase stops after `MAX_TURNS` tool rounds, and repeating the exact
-  same tool call earns one warning, then a wrap-up.
+* Each phase stops after a bounded number of tool rounds (`MAX_TURNS` for
+  the worker, fewer for verifier and fix rounds), and repeating the exact
+  same tool call earns one warning, then a wrap-up. The worker is told to
+  batch aggressively and to write a complete draft deliverable early; if
+  the model endpoint then fails for good (e.g. quota), the phase ends
+  gracefully so files already on disk stay gradeable instead of crashing.
 """
 
 import asyncio
@@ -120,8 +124,12 @@ MAX_TOOLS = 128  # functions one request may offer, the built-ins included
 # Guardrails: tool rounds per phase before a graceful wrap-up, and the number
 # of times the exact same call may repeat before the model is warned (one
 # more repeat after the warning wraps the phase up).
-MAX_TURNS = int(os.environ.get("MAX_TURNS", "120"))
-VERIFIER_MAX_TURNS = int(os.environ.get("VERIFIER_MAX_TURNS", "40"))
+MAX_TURNS = int(os.environ.get("MAX_TURNS", "60"))
+VERIFIER_MAX_TURNS = int(os.environ.get("VERIFIER_MAX_TURNS", "15"))
+FIX_MAX_TURNS = int(os.environ.get("FIX_MAX_TURNS", "30"))
+# Set when a model call fails for good (e.g. quota exhausted) after work has
+# started; solve() then skips verify/fix rounds that would only fail too.
+MODEL_DEAD = []
 LOOP_WARN_AT = 3
 LOOP_WARNING = (
     "You have repeated the same tool call several times. Change your"
@@ -138,19 +146,27 @@ MIN_STEP_SEC = 120
 # calls are non-streaming, a max-effort response can take over 15 minutes
 # before any bytes arrive, so the timeout matches the egress proxy's 30-minute
 # idle limit.
-client = openai.AsyncOpenAI(max_retries=5, timeout=1800)
+# No SDK-level retries: recover() below owns backoff, and blind SDK retries
+# would re-send (and re-bill) the same large prompt several times per failure.
+client = openai.AsyncOpenAI(max_retries=0, timeout=1800)
 
 SYSTEM = """You are an expert engineer working on a task in a Linux container with no internet access. Your tools \
 act inside it, and bash starts in {workdir}.{mcp} Read the task and the files it points to before you start. Compute \
-with code, not by hand. Before reading a whole file, inspect it first (ls, grep, head) and read only the parts you \
-need; when several tool calls do not depend on each other, send them together in one reply. Write each deliverable \
-exactly where and in the format the task asks, then open it again to check it. Keep structured working notes at \
+with code, not by hand. Every reply you send costs a full re-send of the conversation, so work in as few, as large \
+steps as you can: explore with ONE bash call that combines ls/find/grep/head over everything you might need, send \
+every independent tool call together in the same reply, and prefer one bash script (heredoc) that does many things \
+over many small calls. Aim to finish the work in about 35 tool rounds. As soon as you know what the deliverables \
+must contain, write a first complete draft of each one exactly where and in the format the task asks -- a draft on \
+disk can be graded even if you are cut off, an unwritten plan cannot -- then refine it in place and open it again \
+to check it. Keep structured working notes at \
 {notes} (facts established; files created or changed; checks run + results; dead ends tried; what remains) -- update \
 the file whenever one of those changes, and re-read it instead of re-deriving what you already know. When you are \
 done, reply without calling a tool: a short summary of each deliverable, where it is, and the key results."""
 
 VERIFIER = """You check an engineer's work on a task in a Linux container. You get the task and the engineer's \
 summary of what was delivered. Do not trust the summary: verify the deliverables yourself by running real checks. \
+Work in as few steps as you can (about 10 tool rounds): gather everything with one combined bash call, then write \
+ONE check script that measures every constraint and run it, rather than probing file by file. \
 Open every deliverable with your tools (bash starts in {workdir}) and recompute its key properties from the files \
 themselves with code -- counts, geometry, collisions, connectivity, whatever the task requires. A format or schema \
 check alone is never enough. Use the task's own check tools (MCP) or check scripts it provides; if it provides none, \
@@ -893,6 +909,18 @@ async def agent(
     except openai.APIError as exc:
       if await recover(session, messages, exc, waits, until):
         continue
+      if turns or head:
+        # The phase already produced work (and, for the worker, deliverables
+        # on disk). End gracefully instead of crashing the harness: a crash
+        # can forfeit grading of files already written, while a summary
+        # keeps them in play. Before any model output, re-raise instead --
+        # the evaluator retries a harness that never started.
+        await session.log(
+            f"model call failed for good ({str(exc)[:200]}); "
+            "ending this phase with the work so far"
+        )
+        MODEL_DEAD.append(True)
+        return head
       raise
     waits = iter(RETRY_WAITS)
     if reply.usage:
@@ -1026,7 +1054,7 @@ async def solve(session):
   # overlaps, clashes, unserved coverage, schema errors) behind summaries
   # claiming success. At most two fix rounds, while time remains.
   for _round in range(2):
-    if not time_for(until(CHECK_SHARE / 2)):
+    if MODEL_DEAD or not time_for(until(CHECK_SHARE / 2)):
       break
     review = f"## Task\n{task}\n\n## The engineer's summary\n{summary}"
     verdict = await agent(
@@ -1066,12 +1094,15 @@ async def solve(session):
             WRAP_UP_SEC,
             SOLVE_EFFORT,
             final=True,
-            max_turns=MAX_TURNS,
+            max_turns=FIX_MAX_TURNS,
             compact_enabled=True,
         )
         or summary
     )
-  return summary or session.final_message
+  return summary or session.final_message or (
+      "Deliverables were written to the workspace; the run ended before a "
+      "summary could be produced."
+  )
 
 
 if __name__ == "__main__":
