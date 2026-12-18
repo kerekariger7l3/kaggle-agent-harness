@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tasks:
-        description: "Comma-separated task ids, run sequentially"
+        description: 'JSON array of task ids, e.g. ["a","b"] (matrix, max-parallel 1)'
         required: true
         type: string
 
@@ -22,6 +22,11 @@ jobs:
   export:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        task: ${{ fromJSON(inputs.tasks) }}
     steps:
       - name: Free disk space (remove preinstalled toolchains)
         uses: jlumbroso/free-disk-space@main
@@ -186,11 +191,11 @@ jobs:
             -d '{"model":"judge-lite-judge","messages":[{"role":"user","content":"Reply with exactly: OK"}],"max_completion_tokens":64}' \
             | head -c 600; echo
 
-      - name: Run tasks sequentially (export artifacts per task)
+      - name: Run ONE task (export artifacts)
         env:
           NO_PROXY: localhost,127.0.0.1
           COMPOSE_PARALLEL_LIMIT: "1"
-          TASKS: ${{ inputs.tasks }}
+          TASK: ${{ matrix.task }}
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           export no_proxy="$NO_PROXY"
@@ -198,22 +203,17 @@ jobs:
           ENTRY="$PWD/entry"
           mkdir -p "$PKG/results"
           cd "$PKG/ple"
-          IFS=',' read -ra TASK_LIST <<< "$TASKS"
-          for t in "${TASK_LIST[@]}"; do
-            t=$(echo "$t" | tr -d ' ')
-            echo "=== TASK $t start $(date -u +%H:%M:%S) ==="
-            set +e
-            uv run python eval/run.py "$ENTRY" \
-              --env-file "$PKG/secrets.env" \
-              --tasks-dir "$PKG/data/tasks" \
-              --tasks "$t" \
-              --trials 1 \
-              --out "$PKG/results/task-$t" \
-              2>&1 | tee "$PKG/results/task-$t-run.log"
-            echo "=== TASK $t exit=${PIPESTATUS[0]} $(date -u +%H:%M:%S) ==="
-            set -e
-            df -h | head -2
-          done
+          echo "=== TASK $TASK start $(date -u +%H:%M:%S) ==="
+          set +e
+          uv run python eval/run.py "$ENTRY" \
+            --env-file "$PKG/secrets.env" \
+            --tasks-dir "$PKG/data/tasks" \
+            --tasks "$TASK" \
+            --trials 1 \
+            --out "$PKG/results/task-$TASK" \
+            2>&1 | tee "$PKG/results/task-$TASK-run.log"
+          echo "=== TASK $TASK exit=${PIPESTATUS[0]} $(date -u +%H:%M:%S) ==="
+          df -h | head -2
 
       - name: Summarize (scores, manifest, proxy request count)
         if: always()
@@ -243,7 +243,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: artifacts-export-${{ github.run_id }}
+          name: artifacts-${{ matrix.task }}-${{ github.run_id }}
           path: |
             entry/artifacts/
             work/pc-package/results/task-*/results.json
