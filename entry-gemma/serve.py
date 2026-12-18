@@ -74,14 +74,14 @@ STOP_WRAP = {
     "content": "This step has reached its limit. Stop and reply with your"
     " summary.",
 }
-RESULT_CHARS = 10_000  # a longer tool result loses its middle
+RESULT_CHARS = 6_000 if "gemma" in MODEL.lower() else 10_000
 # Structured working notes the model keeps on disk (COST-PLAYBOOK §6): facts
 # established, files created or changed, checks run + results, dead ends
 # tried, what remains. Under /tmp, not the workdir, so it never pollutes
 # deliverables and is never exported as an artifact.
 NOTES_PATH = "/tmp/working-notes.md"
 # Seconds between retries once the SDK's own quick retries are exhausted.
-RETRY_WAITS = (5, 15, 30, 60, 120)
+RETRY_WAITS = (5, 15, 30, 60, 90, 120, 120)
 # How endpoints word a 400 saying the conversation no longer fits the context
 # window: Claude, OpenAI and vLLM, Gemini, xAI.
 CONTEXT_FULL = re.compile(
@@ -108,14 +108,14 @@ CACHE_MARK = "claude" in MODEL.lower()
 # sample sets 90000 for gpt-oss's 131k window).
 COMPACT_AT_TOKENS = int(
     os.environ.get(
-        "COMPACT_AT_TOKENS", "90000" if "gemma" in MODEL.lower() else "120000"
+        "COMPACT_AT_TOKENS", "11000" if "gemma" in MODEL.lower() else "120000"
     )
 )
-KEEP_RECENT_RESULTS = 12  # tool results compaction never truncates
+KEEP_RECENT_RESULTS = 4 if "gemma" in MODEL.lower() else 12
 TRUNCATE_KEEP = 400  # characters a truncated tool result keeps
 # MCP tools are offered as functions up to this many characters of JSON in
 # all; past it the model gets a catalog plus mcp_find/mcp_call instead.
-DIRECT_MCP_CHARS = 40_000
+DIRECT_MCP_CHARS = 8_000 if "gemma" in MODEL.lower() else 40_000
 MAX_TOOLS = 128  # functions one request may offer, the built-ins included
 # Guardrails: tool rounds per phase before a graceful wrap-up, and the number
 # of times the exact same call may repeat before the model is warned (one
@@ -625,9 +625,12 @@ async def recover(session, messages, exc, waits, until):
   status = getattr(exc, "status_code", None)  # None: no HTTP answer
   if status == 400 and CONTEXT_FULL.search(str(exc)):
     return await shorten(session, messages)
+  quota = status == 403 and re.search(
+      r"429|quota|RESOURCE_EXHAUSTED", str(exc), re.I
+  )
   wait = next(waits, None)
   if wait is None or not (
-      status is None or status in (408, 409, 429) or status >= 500
+      quota or status is None or status in (408, 409, 429) or status >= 500
   ):
     return False
   left = session.time_left()
