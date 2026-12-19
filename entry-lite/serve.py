@@ -138,7 +138,7 @@ MAX_CALLS = int(os.environ.get("MAX_CALLS", "45"))
 CALLS = [0]  # model calls made so far this task, all phases
 # Worker turns at which a progress nudge is injected: draft first,
 # refine after. Exploration without a deliverable on disk scores zero.
-NUDGE_AT = (10, 20, 28)
+NUDGE_AT = (6, 14, 22)
 # Set when a model call fails for good (e.g. quota exhausted) after work has
 # started; solve() then skips verify/fix rounds that would only fail too.
 MODEL_DEAD = []
@@ -168,7 +168,7 @@ with code, not by hand. Every reply you send costs a full re-send of the convers
 steps as you can: explore with ONE bash call that combines ls/find/grep/head over everything you might need, send \
 every independent tool call together in the same reply, and prefer one bash script (heredoc) that does many things \
 over many small calls. Aim to finish the work in about 25 tool rounds; you have a hard budget of 45 model calls for the whole task, \
-shared with checking and fixing. By round 10 at the latest, write a first complete draft of each one exactly where and in the format the task asks -- a draft on \
+shared with checking and fixing. By round 8 at the latest, write a first complete draft of each one exactly where and in the format the task asks -- a draft on \
 disk can be graded even if you are cut off, an unwritten plan cannot -- then refine it in place and open it again \
 to check it. Keep structured working notes at \
 {notes} (facts established; files created or changed; checks run + results; dead ends tried; what remains) -- update \
@@ -1064,7 +1064,28 @@ async def solve(session):
     return left is None or left - wrap_up >= MIN_STEP_SEC
 
   task = session.instruction
-  work = conversation(SYSTEM, session, task, mcp)
+  # Deterministic workspace snapshot, taken by the harness itself before
+  # the first model call: exploration rounds spent on ls/find are pure
+  # overhead, and a measured run burned dozens of calls re-listing files
+  # without ever writing the deliverable. tests/ is never listed or read.
+  snapshot = ""
+  try:
+    snap = await session.exec(
+        "pwd; ls -la; echo ---; find . -maxdepth 4 "
+        "\\( -path ./tests -o -path ./.git -o -name __pycache__ \\) -prune "
+        "-o -type f -printf '%s\\t%p\\n' | sort -t/ -k2 | head -200"
+    )
+    snapshot = clip(snap.get("output", ""), 10000)
+  except Exception:  # snapshot is an optimization, never a failure mode
+    snapshot = ""
+  prompt = task
+  if snapshot.strip():
+    prompt = (
+        f"{task}\n\n## Workspace snapshot (already gathered for you; "
+        "do not re-list these files -- read only what you need, in one "
+        f"batched call)\n```\n{snapshot}\n```"
+    )
+  work = conversation(SYSTEM, session, prompt, mcp)
   summary = await agent(
       session,
       work,
@@ -1115,6 +1136,9 @@ async def solve(session):
       )
       break
     review = f"## Task\n{task}\n\n## The engineer's summary\n{summary}"
+    # Reserve calls for the fix round that follows a gap list: a verifier
+    # that spends the whole remaining budget leaves nothing to fix with.
+    reserve = 9 if _round == 0 else 6
     verdict = await agent(
         session,
         conversation(VERIFIER, session, review),
@@ -1122,7 +1146,9 @@ async def solve(session):
         toolbox.verifier_tools,
         until(CHECK_SHARE / 2),
         LIGHT_EFFORT,
-        max_turns=VERIFIER_MAX_TURNS,
+        max_turns=min(
+            VERIFIER_MAX_TURNS, max(3, MAX_CALLS - CALLS[0] - reserve)
+        ),
     )
     await session.log(f"verifier: {verdict[:1000]}")
     # PASS alone in any letter case (Markdown emphasis and a full stop
