@@ -124,9 +124,21 @@ MAX_TOOLS = 128  # functions one request may offer, the built-ins included
 # Guardrails: tool rounds per phase before a graceful wrap-up, and the number
 # of times the exact same call may repeat before the model is warned (one
 # more repeat after the warning wraps the phase up).
-MAX_TURNS = int(os.environ.get("MAX_TURNS", "60"))
-VERIFIER_MAX_TURNS = int(os.environ.get("VERIFIER_MAX_TURNS", "15"))
-FIX_MAX_TURNS = int(os.environ.get("FIX_MAX_TURNS", "30"))
+MAX_TURNS = int(os.environ.get("MAX_TURNS", "35"))
+VERIFIER_MAX_TURNS = int(os.environ.get("VERIFIER_MAX_TURNS", "10"))
+FIX_MAX_TURNS = int(os.environ.get("FIX_MAX_TURNS", "15"))
+# Hard cap on model calls across ALL phases of one task. Measured
+# 2026-12-19: an uncapped run spent 88 tool rounds (145 proxy requests
+# with retries) exploring and never wrote the deliverable. A global
+# budget forces the worker to leave room -- and the phases to stop --
+# instead of each phase spending its own full allowance. Calls are the
+# scarce resource (free-tier daily quota locally, token cost when
+# sponsored), so the cap is on calls, not just turns per phase.
+MAX_CALLS = int(os.environ.get("MAX_CALLS", "45"))
+CALLS = [0]  # model calls made so far this task, all phases
+# Worker turns at which a progress nudge is injected: draft first,
+# refine after. Exploration without a deliverable on disk scores zero.
+NUDGE_AT = (10, 20, 28)
 # Set when a model call fails for good (e.g. quota exhausted) after work has
 # started; solve() then skips verify/fix rounds that would only fail too.
 MODEL_DEAD = []
@@ -155,8 +167,8 @@ act inside it, and bash starts in {workdir}.{mcp} Read the task and the files it
 with code, not by hand. Every reply you send costs a full re-send of the conversation, so work in as few, as large \
 steps as you can: explore with ONE bash call that combines ls/find/grep/head over everything you might need, send \
 every independent tool call together in the same reply, and prefer one bash script (heredoc) that does many things \
-over many small calls. Aim to finish the work in about 35 tool rounds. As soon as you know what the deliverables \
-must contain, write a first complete draft of each one exactly where and in the format the task asks -- a draft on \
+over many small calls. Aim to finish the work in about 25 tool rounds; you have a hard budget of 45 model calls for the whole task, \
+shared with checking and fixing. By round 10 at the latest, write a first complete draft of each one exactly where and in the format the task asks -- a draft on \
 disk can be graded even if you are cut off, an unwritten plan cannot -- then refine it in place and open it again \
 to check it. Keep structured working notes at \
 {notes} (facts established; files created or changed; checks run + results; dead ends tried; what remains) -- update \
@@ -717,6 +729,7 @@ async def ask(session, messages, timeout):
   Returns:
     The reply's text, or an empty string on failure.
   """
+  CALLS[0] += 1
   try:
     reply = await asyncio.wait_for(
         client.chat.completions.create(
@@ -877,7 +890,9 @@ async def agent(
   while True:
     left = session.time_left()  # None when the task has no time limit
     time_up = left is not None and left < until
-    wrap_up = time_up or turns >= max_turns or force_wrap
+    # Reserve the last call for the wrap-up summary itself.
+    budget_up = CALLS[0] >= MAX_CALLS - 1
+    wrap_up = time_up or turns >= max_turns or force_wrap or budget_up
     wrap_msg = WRAP_UP if time_up else STOP_WRAP
     if wrap_up and messages[-1:] not in ([WRAP_UP], [STOP_WRAP]):
       messages.append(dict(wrap_msg))
@@ -890,6 +905,7 @@ async def agent(
       timeout = min(WRAP_UP_SEC, left)
     else:
       timeout = left - until
+    CALLS[0] += 1
     try:
       reply = await asyncio.wait_for(
           client.chat.completions.create(
@@ -986,6 +1002,17 @@ async def agent(
       else:
         warned = True
         messages.append({"role": "user", "content": LOOP_WARNING})
+    if compact_enabled and turns in NUDGE_AT:
+      messages.append({
+          "role": "user",
+          "content": (
+              f"Progress check: {turns} tool rounds used of a 45-call"
+              " whole-task budget. If no complete draft of every"
+              " deliverable is on disk yet, write it NOW from what you"
+              " already know, then refine. Stop exploring files you"
+              " have already read; batch every remaining step."
+          ),
+      })
     if compact_enabled and (
         max(prompt_tokens, estimate_tokens(messages)) > COMPACT_AT_TOKENS
     ):
@@ -1054,7 +1081,38 @@ async def solve(session):
   # overlaps, clashes, unserved coverage, schema errors) behind summaries
   # claiming success. At most two fix rounds, while time remains.
   for _round in range(2):
-    if MODEL_DEAD or not time_for(until(CHECK_SHARE / 2)):
+    if MODEL_DEAD or CALLS[0] >= MAX_CALLS - 2 or not time_for(until(CHECK_SHARE / 2)):
+      break
+    if not summary.strip():
+      # Worker hit its cap without finishing: verifying an unwritten
+      # deliverable only burns calls re-exploring. Spend the remaining
+      # budget on one fix round that writes the deliverable first.
+      work.append({
+          "role": "user",
+          "content": (
+              "You ran out of rounds before finishing and no summary"
+              " was produced. Do not explore further except to check"
+              " what is already on disk. Write the complete"
+              " deliverable(s) NOW, exactly where and in the format"
+              " the task asks, from the facts you already gathered"
+              f" (re-read {NOTES_PATH} if you kept notes), verify the"
+              " file exists and opens, then reply with your summary."
+          ),
+      })
+      summary = (
+          await agent(
+              session,
+              work,
+              toolbox,
+              toolbox.worker_tools,
+              WRAP_UP_SEC,
+              SOLVE_EFFORT,
+              final=True,
+              max_turns=FIX_MAX_TURNS,
+              compact_enabled=True,
+          )
+          or summary
+      )
       break
     review = f"## Task\n{task}\n\n## The engineer's summary\n{summary}"
     verdict = await agent(
