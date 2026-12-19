@@ -179,8 +179,8 @@ jobs:
           done
           if [ "$UP" != 1 ]; then echo "PROXY FAILED TO START"; tail -40 proxy.log; exit 1; fi
           curl -s -H "Authorization: Bearer $PROXY_MASTER_KEY" http://localhost:4000/v1/models | head -c 600; echo
-          printf 'MODEL_PROXY_URL=http://localhost:4000\nMODEL_PROXY_KEY=%s\nJUDGE_BASE_URL=http://localhost:4000/v1\nJUDGE_API_KEY=%s\nJUDGE_MODEL=judge-lite\nHF_TOKEN=%s\n' \
-            "$PROXY_MASTER_KEY" "$PROXY_MASTER_KEY" "$HF_TOKEN" > work/pc-package/secrets.env
+          printf 'MODEL_PROXY_URL=http://localhost:4000\nMODEL_PROXY_KEY=%s\nJUDGE_BASE_URL=http://localhost:4000/v1\nJUDGE_API_KEY=%s\nJUDGE_MODEL=judge-lite\nHF_TOKEN=%s\nGEMINI_API_KEY=%s\n' \
+            "$PROXY_MASTER_KEY" "$PROXY_MASTER_KEY" "$HF_TOKEN" "$GEMINI_KEY_1" > work/pc-package/secrets.env
           echo "PROXY_MASTER_KEY=$PROXY_MASTER_KEY" >> "$GITHUB_ENV"
           echo "secrets.env written (values not printed)"
 
