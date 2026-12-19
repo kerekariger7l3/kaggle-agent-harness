@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 3
       matrix:
         task: ${{ fromJSON(inputs.tasks) }}
     steps:
@@ -135,6 +135,7 @@ jobs:
               ("gemini-3.8-flash", "gemini/gemini-3.8-flash"),
               ("google-cloud/gemini-3.8-flash", "gemini/gemini-3.8-flash"),
               ("gemini-3.5-flash-lite", "gemini/gemini-3.5-flash-lite"),
+              ("google-cloud/gemini-3.5-flash-lite", "gemini/gemini-3.5-flash-lite"),
               ("judge-lite", "gemini/gemini-3.5-flash-lite"),
               ("judge-lite-judge", "gemini/gemini-3.5-flash-lite"),
           ]:
