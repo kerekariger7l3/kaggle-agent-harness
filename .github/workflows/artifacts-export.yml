@@ -154,7 +154,7 @@ jobs:
               "    BadRequestErrorRetries: 0",
               "    AuthenticationErrorRetries: 0",
               "    RateLimitErrorRetries: 0",
-              "  cooldown_time: 900",
+              "  cooldown_time: 60",
               "litellm_settings:",
               "  drop_params: true",
               "  request_timeout: 1700",
@@ -237,6 +237,7 @@ jobs:
           fi
           echo "proxy chat/completions requests: $(grep -c 'chat/completions' proxy.log || true)"
           echo "proxy 429 lines: $(grep -c '429' proxy.log || true)"
+          grep -oE "Generate[A-Za-z]+|quotaValue[^,]*|retryDelay[^,]*" proxy.log | sort | uniq -c | head -20 || true
           tail -30 proxy.log | sed -E 's/(AIza|AQ\.)[A-Za-z0-9_.-]+/REDACTED/g'
 
       - name: Upload artifacts + results
