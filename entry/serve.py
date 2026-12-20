@@ -85,7 +85,7 @@ RESULT_CHARS = 6_000 if "gemma" in MODEL.lower() else 10_000
 # deliverables and is never exported as an artifact.
 NOTES_PATH = "/tmp/working-notes.md"
 # Seconds between retries once the SDK's own quick retries are exhausted.
-RETRY_WAITS = (5, 15, 30, 60, 90, 120, 120)
+RETRY_WAITS = (15, 30, 60, 120, 180, 240, 300)
 # How endpoints word a 400 saying the conversation no longer fits the context
 # window: Claude, OpenAI and vLLM, Gemini, xAI.
 CONTEXT_FULL = re.compile(
@@ -138,7 +138,7 @@ MAX_CALLS = int(os.environ.get("MAX_CALLS", "45"))
 CALLS = [0]  # model calls made so far this task, all phases
 # Worker turns at which a progress nudge is injected: draft first,
 # refine after. Exploration without a deliverable on disk scores zero.
-NUDGE_AT = (6, 14, 22)
+NUDGE_AT = (4, 9, 15, 21)
 # Set when a model call fails for good (e.g. quota exhausted) after work has
 # started; solve() then skips verify/fix rounds that would only fail too.
 MODEL_DEAD = []
@@ -167,8 +167,8 @@ act inside it, and bash starts in {workdir}.{mcp} Read the task and the files it
 with code, not by hand. Every reply you send costs a full re-send of the conversation, so work in as few, as large \
 steps as you can: explore with ONE bash call that combines ls/find/grep/head over everything you might need, send \
 every independent tool call together in the same reply, and prefer one bash script (heredoc) that does many things \
-over many small calls. Aim to finish the work in about 25 tool rounds; you have a hard budget of 45 model calls for the whole task, \
-shared with checking and fixing. By round 8 at the latest, write a first complete draft of each one exactly where and in the format the task asks -- a draft on \
+over many small calls. Aim to finish the work in about 20 tool rounds; you have a hard budget of 45 model calls for the whole task, \
+shared with checking and fixing. By round 6 at the latest, write a first complete draft of each deliverable exactly where and in the format the task asks, even with placeholder values you then correct -- a draft on \
 disk can be graded even if you are cut off, an unwritten plan cannot -- then refine it in place and open it again \
 to check it. Keep structured working notes at \
 {notes} (facts established; files created or changed; checks run + results; dead ends tried; what remains) -- update \
@@ -924,6 +924,9 @@ async def agent(
       continue
     except openai.APIError as exc:
       if await recover(session, messages, exc, waits, until):
+        # A retried call is the same logical call: it must not burn the
+        # 45-call budget, or a rate-limit burst ends the task early.
+        CALLS[0] -= 1
         continue
       if turns or head:
         # The phase already produced work (and, for the worker, deliverables
@@ -1003,6 +1006,13 @@ async def agent(
         warned = True
         messages.append({"role": "user", "content": LOOP_WARNING})
     if compact_enabled and turns in NUDGE_AT:
+      hard = (
+          " STOP exploring: your next tool call must write or update a"
+          " deliverable file. Exploration after this point without a"
+          " deliverable on disk scores zero."
+          if turns >= 15
+          else ""
+      )
       messages.append({
           "role": "user",
           "content": (
@@ -1010,7 +1020,7 @@ async def agent(
               " whole-task budget. If no complete draft of every"
               " deliverable is on disk yet, write it NOW from what you"
               " already know, then refine. Stop exploring files you"
-              " have already read; batch every remaining step."
+              " have already read; batch every remaining step." + hard
           ),
       })
     if compact_enabled and (
