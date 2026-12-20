@@ -156,7 +156,7 @@ jobs:
               "    BadRequestErrorRetries: 0",
               "    AuthenticationErrorRetries: 0",
               "    RateLimitErrorRetries: 0",
-              "  cooldown_time: 900",
+              "  cooldown_time: 60",
               "litellm_settings:",
               "  drop_params: true",
               "  request_timeout: 1700",
