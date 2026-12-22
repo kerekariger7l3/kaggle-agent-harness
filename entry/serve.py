@@ -85,7 +85,10 @@ RESULT_CHARS = 6_000 if "gemma" in MODEL.lower() else 10_000
 # deliverables and is never exported as an artifact.
 NOTES_PATH = "/tmp/working-notes.md"
 # Seconds between retries once the SDK's own quick retries are exhausted.
-RETRY_WAITS = (15, 30, 60, 120, 180, 240, 300)
+# The tail is long on purpose: sponsored-model 503 "high demand" spikes can
+# last tens of minutes, and waiting them out (task limit is hours) beats
+# dying with no deliverable.
+RETRY_WAITS = (15, 30, 60, 120, 180, 240, 300, 300, 300, 300, 300, 300)
 # How endpoints word a 400 saying the conversation no longer fits the context
 # window: Claude, OpenAI and vLLM, Gemini, xAI.
 CONTEXT_FULL = re.compile(
