@@ -654,9 +654,16 @@ async def recover(session, messages, exc, waits, until):
   if status == 400 and CONTEXT_FULL.search(str(exc)):
     return await shorten(session, messages)
   quota = status == 403 and re.search(
-      r"429|quota|RESOURCE_EXHAUSTED", str(exc), re.I
+      r"429|quota|RESOURCE_EXHAUSTED|free tier is not available"
+      r"|PERMISSION_DENIED",
+      str(exc),
+      re.I,
   )
   wait = next(waits, None)
+  if quota and "free tier" in str(exc).lower():
+    # One deployment of the gateway may lack free-tier access while others
+    # work; retry soon so the router can pick a different deployment.
+    wait = 5 if wait is not None else None
   if wait is None or not (
       quota or status is None or status in (408, 409, 429) or status >= 500
   ):
